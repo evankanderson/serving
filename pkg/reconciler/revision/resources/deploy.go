@@ -81,6 +81,26 @@ var (
 		MountPath: concurrencyStateTokenVolumeMountPath,
 	}
 
+	annotationVolume = corev1.Volume{
+		Name: "pod-annotations",
+		VolumeSource: corev1.VolumeSource{
+			DownwardAPI: &corev1.DownwardAPIVolumeSource{
+				Items: []corev1.DownwardAPIVolumeFile{{
+					Path: "annotations",
+					FieldRef: &corev1.ObjectFieldSelector{
+						FieldPath: "metadata.annotations"
+					},
+				}},
+			},
+		},
+	}
+
+	annotationVolumeMount = corev1.VolumeMount{
+		Name:      "pod-annotations",
+		MountPath: "/podinfo",
+		ReadOnly:  true,
+	}
+
 	// This PreStop hook is actually calling an endpoint on the queue-proxy
 	// because of the way PreStop hooks are called by kubelet. We use this
 	// to block the user-container from exiting before the queue-proxy is ready
@@ -133,6 +153,8 @@ func makePodSpec(rev *v1.Revision, cfg *config.Config) (*corev1.PodSpec, error) 
 	}
 
 	var extraVolumes []corev1.Volume
+	queueContainer.VolumeMounts = append(queueContainer.VolumeMounts, annotationVolumeMount)
+	extraVolumes = append(extraVolumes, annotationVolume)
 	// If concurrencyStateEndpoint is enabled, add the serviceAccountToken to QP via a projected volume
 	if cfg.Deployment.ConcurrencyStateEndpoint != "" {
 		queueContainer.VolumeMounts = append(queueContainer.VolumeMounts, varTokenVolumeMount)

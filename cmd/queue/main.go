@@ -119,6 +119,15 @@ func init() {
 func main() {
 	ctx := signals.NewContext()
 
+	Main(ctx)
+}
+
+// Extension point for queue-proxy. Takes a RoundTripper and optionally returns a wrapped RoundTripper
+// If the extension does not want to participate, it may return `nil` to be skipped.
+typedef RoundTripExtension func(*http.RoundTripper) *http.RoundTripper
+
+func Main(ctx context.Context, ext ...RoundTripExtension) {
+
 	// Parse the environment.
 	var env config
 	if err := envconfig.Process("", &env); err != nil {
@@ -169,7 +178,7 @@ func main() {
 	// Enable TLS when certificate is mounted.
 	tlsEnabled := exists(logger, certPath) && exists(logger, keyPath)
 
-	mainServer, drain := buildServer(ctx, env, probe, stats, logger, concurrencyendpoint, false)
+	mainServer, drain := buildServer(ctx, env, probe, stats, logger, ext, concurrencyendpoint, false)
 	httpServers := map[string]*http.Server{
 		"main":    mainServer,
 		"metrics": buildMetricsServer(protoStatReporter),
@@ -184,7 +193,7 @@ func main() {
 	// See also https://github.com/knative/serving/issues/12808.
 	var tlsServers map[string]*http.Server
 	if tlsEnabled {
-		mainTLSServer, drain := buildServer(ctx, env, probe, stats, logger, concurrencyendpoint, true /* enable TLS */)
+		mainTLSServer, drain := buildServer(ctx, env, probe, stats, logger, ext, concurrencyendpoint, true /* enable TLS */)
 		tlsServers = map[string]*http.Server{
 			"tlsMain":  mainTLSServer,
 			"tlsAdmin": buildAdminServer(logger, drain),
@@ -264,13 +273,13 @@ func buildProbe(logger *zap.SugaredLogger, encodedProbe string, autodetectHTTP2 
 }
 
 func buildServer(ctx context.Context, env config, probeContainer func() bool, stats *netstats.RequestStats, logger *zap.SugaredLogger,
-	ce *queue.ConcurrencyEndpoint, enableTLS bool) (server *http.Server, drain func()) {
+	ext []RoundTripExtension, ce *queue.ConcurrencyEndpoint, enableTLS bool) (server *http.Server, drain func()) {
 	// TODO: If TLS is enabled, execute probes twice and tracking two different sets of container health.
 
 	target := net.JoinHostPort("127.0.0.1", env.UserPort)
 
 	httpProxy := pkghttp.NewHeaderPruningReverseProxy(target, pkghttp.NoHostOverride, activator.RevisionHeaders, false /* use HTTP */)
-	httpProxy.Transport = buildTransport(env, logger)
+	httpProxy.Transport = buildTransport(env, ext, logger)
 	httpProxy.ErrorHandler = pkghandler.Error(logger)
 	httpProxy.BufferPool = netproxy.NewBufferPool()
 	httpProxy.FlushInterval = netproxy.FlushInterval
@@ -336,7 +345,7 @@ func buildServer(ctx context.Context, env config, probeContainer func() bool, st
 	return pkgnet.NewServer(":"+env.QueueServingPort, composedHandler), drainer.Drain
 }
 
-func buildTransport(env config, logger *zap.SugaredLogger) http.RoundTripper {
+func buildTransport(env config, ext []RoundTripExtension, logger *zap.SugaredLogger) http.RoundTripper {
 	maxIdleConns := 1000 // TODO: somewhat arbitrary value for CC=0, needs experimental validation.
 	if env.ContainerConcurrency > 0 {
 		maxIdleConns = env.ContainerConcurrency
@@ -356,10 +365,17 @@ func buildTransport(env config, logger *zap.SugaredLogger) http.RoundTripper {
 		SampleRate:     env.TracingConfigSampleRate,
 	})
 
-	return &ochttp.Transport{
+	transport := &ochttp.Transport{
 		Base:        transport,
 		Propagation: tracecontextb3.TraceContextB3Egress,
 	}
+	for _, e := range ext {
+		// If an extension returns `nil`, it has chosen not to participate
+		if next := e(transport); next != nil {
+			transport = next
+		}
+	}
+	return transport
 }
 
 func buildBreaker(logger *zap.SugaredLogger, env config) *queue.Breaker {

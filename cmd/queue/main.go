@@ -124,7 +124,7 @@ func main() {
 
 // Extension point for queue-proxy. Takes a RoundTripper and optionally returns a wrapped RoundTripper
 // If the extension does not want to participate, it may return `nil` to be skipped.
-typedef RoundTripExtension func(*http.RoundTripper) *http.RoundTripper
+typedef RoundTripExtension func(context.Context, *http.RoundTripper) *http.RoundTripper
 
 func Main(ctx context.Context, ext ...RoundTripExtension) {
 
@@ -279,7 +279,7 @@ func buildServer(ctx context.Context, env config, probeContainer func() bool, st
 	target := net.JoinHostPort("127.0.0.1", env.UserPort)
 
 	httpProxy := pkghttp.NewHeaderPruningReverseProxy(target, pkghttp.NoHostOverride, activator.RevisionHeaders, false /* use HTTP */)
-	httpProxy.Transport = buildTransport(env, ext, logger)
+	httpProxy.Transport = buildTransport(ctx, env, ext, logger)
 	httpProxy.ErrorHandler = pkghandler.Error(logger)
 	httpProxy.BufferPool = netproxy.NewBufferPool()
 	httpProxy.FlushInterval = netproxy.FlushInterval
@@ -345,7 +345,7 @@ func buildServer(ctx context.Context, env config, probeContainer func() bool, st
 	return pkgnet.NewServer(":"+env.QueueServingPort, composedHandler), drainer.Drain
 }
 
-func buildTransport(env config, ext []RoundTripExtension, logger *zap.SugaredLogger) http.RoundTripper {
+func buildTransport(ctx context.Context, env config, ext []RoundTripExtension, logger *zap.SugaredLogger) http.RoundTripper {
 	maxIdleConns := 1000 // TODO: somewhat arbitrary value for CC=0, needs experimental validation.
 	if env.ContainerConcurrency > 0 {
 		maxIdleConns = env.ContainerConcurrency
@@ -371,7 +371,7 @@ func buildTransport(env config, ext []RoundTripExtension, logger *zap.SugaredLog
 	}
 	for _, e := range ext {
 		// If an extension returns `nil`, it has chosen not to participate
-		if next := e(transport); next != nil {
+		if next := e(ctx, transport); next != nil {
 			transport = next
 		}
 	}
